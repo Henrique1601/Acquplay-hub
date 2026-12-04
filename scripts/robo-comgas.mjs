@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
+
+const TARGET_URL = 'https://virtual.comgas.com.br/?login-documento-e-codigo-usuario=';
 
 const MEDIDORES_COMGAS = [
   { codigo: '30267218', bloco: 'BLOCO_A_MEDIDOR_1' },
@@ -19,6 +20,17 @@ const MEDIDORES_COMGAS = [
   { codigo: '30461456', bloco: 'BLOCO_G_MEDIDOR_2' },
   { codigo: '30462266', bloco: 'BLOCO_H_MEDIDOR_1' },
   { codigo: '30466377', bloco: 'BLOCO_H_MEDIDOR_2' }
+];
+
+const CLOSE_SELECTORS = [
+  "button[aria-label='Close']",
+  "button[aria-label='Fechar']",
+  'button.close',
+  'button.btn-close',
+  "button:has-text('×')",
+  "button:has-text('X')",
+  '.modal-header button',
+  '.modal-header svg'
 ];
 
 function carregarEnvLocal() {
@@ -44,14 +56,88 @@ function lerArg(nome, padrao) {
   return encontrado ? encontrado.slice(prefixo.length) : padrao;
 }
 
-function perguntarEnter(mensagem) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise(resolve => {
-    rl.question(mensagem, () => {
-      rl.close();
-      resolve();
-    });
+async function tratarPopupsEModais(page) {
+  const modal = page.locator('modal-container, .modal.show, [role="dialog"]').first();
+  if (!(await modal.isVisible().catch(() => false))) return;
+
+  for (const seletor of CLOSE_SELECTORS) {
+    const btn = modal.locator(seletor).first();
+    if (await btn.isVisible().catch(() => false)) {
+      await btn.click().catch(() => {});
+      await page.waitForTimeout(600);
+      if (!(await modal.isVisible().catch(() => false))) return;
+    }
+  }
+
+  await page.evaluate(() => {
+    document.querySelectorAll('modal-container, .modal-backdrop, .modal').forEach(m => m.remove());
+    document.body.classList.remove('modal-open');
+    document.body.style.overflow = 'auto';
   });
+  await page.waitForTimeout(300);
+}
+
+async function baixarFaturaMedidor(context, cnpj, medidor, arquivoSaida) {
+  const page = await context.newPage();
+  await page.addInitScript("Object.defineProperty(navigator, 'webdriver', {get: () => undefined});");
+
+  try {
+    await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForTimeout(2000);
+
+    // Aceita banner de cookies se aparecer
+    const btnCookies = page.locator('button:has-text("Aceitar Todos")').first();
+    if (await btnCookies.isVisible().catch(() => false)) {
+      await btnCookies.click().catch(() => {});
+      await page.waitForTimeout(400);
+    }
+
+    // Modal de login oficial da Comgás
+    const modal = page.locator('modal-container').first();
+    await modal.waitFor({ state: 'visible', timeout: 20000 });
+
+    const cnpjInput = modal.locator('input#cpfCnpj');
+    const codigoInput = modal.locator('input#codigoUsuario');
+    const btnEnviar = modal.locator('#btnEnviar');
+
+    await cnpjInput.click();
+    await cnpjInput.pressSequentially(cnpj, { delay: 20 });
+    await cnpjInput.press('Tab');
+
+    await codigoInput.click();
+    await codigoInput.pressSequentially(medidor.codigo, { delay: 20 });
+    await codigoInput.press('Tab');
+
+    await page.waitForTimeout(400);
+    await btnEnviar.click();
+
+    await page.waitForTimeout(4500);
+    await tratarPopupsEModais(page);
+
+    // Navega até Extrato 2ª Via
+    await page.evaluate(() => {
+      const elements = Array.from(document.querySelectorAll('p, a, span, div, button'));
+      const target = elements.find(el => el.innerText && el.innerText.trim() === 'Extrato 2ª Via');
+      if (target) {
+        target.click();
+        if (target.parentElement) target.parentElement.click();
+      }
+    });
+
+    await page.waitForTimeout(4000);
+    await tratarPopupsEModais(page);
+
+    // Baixa PDF da 2ª Via
+    const btnPdf = page.locator("button:has-text('PDF da 2ª Via')").first();
+    await btnPdf.waitFor({ state: 'visible', timeout: 20000 });
+
+    const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
+    await btnPdf.click();
+    const download = await downloadPromise;
+    await download.saveAs(arquivoSaida);
+  } finally {
+    await page.close();
+  }
 }
 
 async function main() {
@@ -76,7 +162,7 @@ async function main() {
   try {
     ({ chromium } = await import('playwright'));
   } catch {
-    console.error('❌ Playwright não encontrado. Instale uma vez com:\n   npm i -D playwright && npx playwright install chromium');
+    console.error('❌ Playwright não encontrado. Instale com:\n   npm i -D playwright && npx playwright install chromium');
     process.exit(1);
   }
 
@@ -88,15 +174,14 @@ async function main() {
   try {
     browser = await chromium.launch({ headless: false });
   } catch {
-    // Fallback para Chrome ou Edge já instalados no Windows caso o Chromium do Playwright não esteja baixado
     try {
       browser = await chromium.launch({ headless: false, channel: 'chrome' });
     } catch {
       browser = await chromium.launch({ headless: false, channel: 'msedge' });
     }
   }
+
   const context = await browser.newContext({ acceptDownloads: true });
-  const page = await context.newPage();
 
   try {
     for (const medidor of MEDIDORES_COMGAS) {
@@ -106,77 +191,16 @@ async function main() {
         continue;
       }
 
-      console.log(`\n🔎 Acessando Comgás para ${medidor.bloco} (Código: ${medidor.codigo})...`);
-      await page.goto('https://virtual.comgas.com.br/?login-documento-e-codigo-usuario=', {
-        waitUntil: 'networkidle',
-        timeout: 30000
-      }).catch(() => {});
-
-      // Aguarda a SPA renderizar os campos de input na tela
-      await page.waitForSelector('input:not([type="hidden"])', { timeout: 15000 }).catch(() => {});
-
-      // Tenta localizar por atributos comuns; se não achar, usa os 2 primeiros inputs visíveis
-      let campoCnpj = page.locator('input[name*="cpf" i], input[name*="cnpj" i], input[name*="doc" i], input[placeholder*="CNPJ" i], input[placeholder*="CPF" i], input[formcontrolname*="doc" i]').first();
-      let campoCodigo = page.locator('input[name*="codigo" i], input[name*="usuario" i], input[placeholder*="Código" i], input[formcontrolname*="codigo" i]').first();
-
-      if (!(await campoCnpj.count())) {
-        campoCnpj = page.locator('input:not([type="hidden"]):visible').nth(0);
-      }
-      if (!(await campoCodigo.count())) {
-        campoCodigo = page.locator('input:not([type="hidden"]):visible').nth(1);
-      }
-
-      let preenchido = false;
-      if (await campoCnpj.count()) {
-        await campoCnpj.click().catch(() => {});
-        await campoCnpj.fill(cnpj).catch(() => {});
-        preenchido = true;
-      }
-      if (await campoCodigo.count()) {
-        await campoCodigo.click().catch(() => {});
-        await campoCodigo.fill(medidor.codigo).catch(() => {});
-        preenchido = true;
-      }
-
-      if (preenchido) {
-        console.log(`✅ CNPJ e código ${medidor.codigo} preenchidos na tela.`);
-      } else {
-        console.log(`⚠️  Não encontrei os campos automaticamente. Preencha na janela do navegador: CNPJ ${cnpj} | Código ${medidor.codigo}`);
-      }
-
-      // Captura qualquer download que você disparar no navegador durante esta etapa
-      let baixadoNestaEtapa = false;
-      const onDownload = async download => {
+      console.log(`🔎 Baixando ${medidor.bloco} (Código: ${medidor.codigo})...`);
+      let baixado = false;
+      for (let tentativa = 1; tentativa <= 3 && !baixado; tentativa++) {
         try {
-          await download.saveAs(arquivoSaida);
-          baixadoNestaEtapa = true;
-          console.log(`✅ PDF salvo automaticamente: ${path.basename(arquivoSaida)}`);
+          await baixarFaturaMedidor(context, cnpj, medidor, arquivoSaida);
+          console.log(`✅ Salvo: ${path.basename(arquivoSaida)}`);
+          baixado = true;
         } catch (err) {
-          console.log(`⚠️  Erro ao salvar download: ${err.message}`);
+          console.log(`⚠️  Tentativa ${tentativa}/3 falhou para ${medidor.codigo}: ${err.message}`);
         }
-      };
-      page.on('download', onDownload);
-
-      console.log('👉 No navegador: resolva o CAPTCHA (se aparecer), clique em Entrar e baixe a fatura PDF.');
-      await perguntarEnter('   Quando o PDF terminar de baixar (ou para pular), pressione ENTER aqui... ');
-
-      if (!baixadoNestaEtapa) {
-        const btnPdf = page.locator('a:has-text("PDF"), button:has-text("PDF"), a:has-text("2ª via"), button:has-text("Baixar")').first();
-        if (await btnPdf.count()) {
-          const downloadPromise = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
-          await btnPdf.click().catch(() => {});
-          const dl = await downloadPromise;
-          if (dl) {
-            await dl.saveAs(arquivoSaida).catch(() => {});
-            baixadoNestaEtapa = true;
-            console.log(`✅ PDF salvo: ${path.basename(arquivoSaida)}`);
-          }
-        }
-      }
-
-      page.off('download', onDownload);
-      if (!baixadoNestaEtapa) {
-        console.log(`⚠️  Nenhum download capturado para ${medidor.codigo}. Seguindo para o próximo.`);
       }
     }
   } finally {
