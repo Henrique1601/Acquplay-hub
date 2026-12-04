@@ -141,9 +141,13 @@ async function instalarObservadorDeCliques(page, memoria) {
 }
 
 async function tratarPopupsEModais(page, memoria) {
-  for (let rodada = 0; rodada < 2; rodada++) {
+  for (let rodada = 0; rodada < 3; rodada++) {
+    await page.waitForTimeout(500);
     const modal = page.locator('modal-container, .modal.show, [role="dialog"]').first();
     if (!(await modal.isVisible().catch(() => false))) return;
+
+    // Nunca fechar o próprio modal de login caso ainda esteja na tela (ex: aguardando reCAPTCHA)
+    if (await modal.locator('input#cpfCnpj, #btnEnviar').count()) return;
 
     const titulo = ((await modal.innerText().catch(() => '')) || '').trim().split('\n')[0] || '';
 
@@ -235,18 +239,35 @@ async function baixarFaturaMedidor(context, cnpj, medidor, arquivoSaida, memoria
     await page.waitForTimeout(400);
     await btnEnviar.click();
 
-    await page.waitForTimeout(4500);
+    // Aguarda sair do modal de login (até 15s) antes de tratar popups pós-login
+    await page.waitForFunction(
+      () => !document.querySelector('modal-container input#cpfCnpj'),
+      { timeout: 15000 }
+    ).catch(() => {});
+
+    await page.waitForTimeout(2500);
     await tratarPopupsEModais(page, memoria);
 
+    // Se ainda estiver deslogado (ex: reCAPTCHA na tela), aguarda usuário ou falha rápido
+    if (await page.locator('modal-container input#cpfCnpj').count()) {
+      throw new Error('Login não concluído (possível reCAPTCHA ou dados inválidos).');
+    }
+
     // Navega até Extrato 2ª Via
-    await page.evaluate(() => {
+    const clicouExtrato = await page.evaluate(() => {
       const elements = Array.from(document.querySelectorAll('p, a, span, div, button'));
-      const target = elements.find(el => el.innerText && el.innerText.trim() === 'Extrato 2ª Via');
+      const target = elements.find(el => {
+        const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        return txt === 'Extrato 2ª Via' || txt.includes('Extrato 2ª Via');
+      });
       if (target) {
         target.click();
         if (target.parentElement) target.parentElement.click();
+        return true;
       }
+      return false;
     });
+    console.log(`   [${medidor.bloco}] Clique em "Extrato 2ª Via": ${clicouExtrato ? 'OK' : 'NÃO ENCONTRADO'}`);
 
     await page.waitForTimeout(4000);
     await tratarPopupsEModais(page, memoria);
@@ -266,10 +287,10 @@ async function baixarFaturaMedidor(context, cnpj, medidor, arquivoSaida, memoria
       throw new Error('Arquivo PDF salvo está vazio.');
     }
   } catch (err) {
-    await page.screenshot({ path: path.join(path.dirname(arquivoSaida), `erro_${medidor.codigo}.png`) }).catch(() => {});
+    await page.screenshot({ path: path.join(path.dirname(arquivoSaida), `erro_${medidor.codigo}.png`), timeout: 5000 }).catch(() => {});
     throw err;
   } finally {
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -279,6 +300,7 @@ async function main() {
 
   const cnpj = (lerArg('cnpj', process.env.ACQUAPLAY_CNPJ || '')).replace(/\D/g, '');
   const mes = lerArg('mes', 'Outubro');
+  const only = lerArg('only', '');
   const forcar = process.argv.includes('--force');
 
   if (!cnpj || /^0+$/.test(cnpj)) {
@@ -310,8 +332,12 @@ async function main() {
     }
   }
 
+  const listaMedidores = only
+    ? MEDIDORES_COMGAS.filter(m => m.codigo === only)
+    : MEDIDORES_COMGAS;
+
   try {
-    for (const medidor of MEDIDORES_COMGAS) {
+    for (const medidor of listaMedidores) {
       const arquivoSaida = path.join(pastaDestino, `${medidor.codigo}_${medidor.bloco}.pdf`);
       if (!forcar && fs.existsSync(arquivoSaida)) {
         console.log(`⏭️  Já existe: ${medidor.codigo} (${medidor.bloco})`);
