@@ -277,16 +277,10 @@ async function main() {
   carregarEnvLocal();
   const memoria = carregarMemoria();
 
-  const baseDir = lerArg('base', process.env.ACQUAPLAY_BASE_DIR || '');
   const cnpj = (lerArg('cnpj', process.env.ACQUAPLAY_CNPJ || '')).replace(/\D/g, '');
-  const ano = lerArg('ano', String(new Date().getFullYear()));
   const mes = lerArg('mes', 'Outubro');
   const forcar = process.argv.includes('--force');
 
-  if (!baseDir) {
-    console.error('❌ ACQUAPLAY_BASE_DIR não configurado. Crie um .env.local baseado no .env.example.');
-    process.exit(1);
-  }
   if (!cnpj || /^0+$/.test(cnpj)) {
     console.error('❌ ACQUAPLAY_CNPJ não configurado no .env.local.');
     process.exit(1);
@@ -300,7 +294,7 @@ async function main() {
     process.exit(1);
   }
 
-  const pastaDestino = path.join(baseDir, ano, 'gás', 'contas Comgás', mes);
+  const pastaDestino = path.resolve(process.cwd(), 'faturas', mes);
   fs.mkdirSync(pastaDestino, { recursive: true });
   console.log(`📁 Pasta de destino: ${pastaDestino}`);
   console.log(`🧠 Memória ativa: ${memoria.closeSelectors.length} seletores carregados (${MEMORY_PATH})`);

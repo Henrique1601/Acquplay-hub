@@ -34,8 +34,9 @@ yarn-error.log*
 .env*
 !.env.example
 
-# runtime bot memory
+# runtime bot memory & local invoices
 scripts/robo-comgas-memory.json
+/faturas/
 
 # vercel
 .vercel

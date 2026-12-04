@@ -124,14 +124,26 @@ export async function POST(req: NextRequest) {
       const pastaAgua = await encontrarSubpastaFlexivel(pastaAno, ['água', 'agua']);
       const pastaGas = await encontrarSubpastaFlexivel(pastaAno, ['gás', 'gas']);
 
-      // 1. Comgás PDFs: <ano>/gás/contas Comgás/<mes>
+      // 1. Comgás PDFs: <ano>/gás/contas Comgás/<mes> OU ./faturas/<mes> dentro do projeto
       const pastaContasComgas = pastaGas
         ? await encontrarSubpastaFlexivel(pastaGas, ['contas comgas', 'comgas'])
         : null;
       const pastaComgasMes = pastaContasComgas
         ? (await encontrarSubpastaFlexivel(pastaContasComgas, candidatosMes)) || pastaContasComgas
         : null;
-      const comgasPdfs = await listarArquivos(pastaComgasMes, baseResolvido, ['.pdf']);
+      let comgasPdfs = await listarArquivos(pastaComgasMes, baseResolvido, ['.pdf']);
+
+      const pastaFaturasProjeto = path.resolve(/*turbopackIgnore: true*/ process.cwd(), 'faturas');
+      const pastaFaturasMes = await encontrarSubpastaFlexivel(pastaFaturasProjeto, candidatosMes);
+      if (pastaFaturasMes) {
+        const pdfsProjeto = await listarArquivos(pastaFaturasMes, pastaFaturasProjeto, ['.pdf']);
+        if (pdfsProjeto.length > 0) {
+          comgasPdfs = pdfsProjeto.map(p => ({
+            ...p,
+            caminhoRelativo: `__PROJETO_FATURAS__:${p.caminhoRelativo}`
+          }));
+        }
+      }
 
       // 2. Conta Justa (Sérgio): <ano>/água/conta justa/<mes>
       const pastaContaJusta = pastaAgua
@@ -180,7 +192,12 @@ export async function POST(req: NextRequest) {
 
     if (action === 'ler') {
       const caminhoRelativo = String(body?.caminhoRelativo || '').trim();
-      const arquivoAlvo = resolverSeguro(baseResolvido, caminhoRelativo);
+      const arquivoAlvo = caminhoRelativo.startsWith('__PROJETO_FATURAS__:')
+        ? resolverSeguro(
+            path.resolve(/*turbopackIgnore: true*/ process.cwd(), 'faturas'),
+            caminhoRelativo.replace('__PROJETO_FATURAS__:', '')
+          )
+        : resolverSeguro(baseResolvido, caminhoRelativo);
       if (!arquivoAlvo) {
         return NextResponse.json({ error: 'Caminho de arquivo inválido.' }, { status: 403 });
       }
