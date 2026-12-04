@@ -107,7 +107,7 @@ async function main() {
       }
 
       console.log(`\n🔎 Acessando Comgás para ${medidor.bloco} (Código: ${medidor.codigo})...`);
-      await page.goto('https://virtual.comgas.com.br/?/login=cliente', { waitUntil: 'domcontentloaded' });
+      await page.goto('https://virtual.comgas.com.br/?login-documento-e-codigo-usuario=', { waitUntil: 'domcontentloaded' });
 
       // Tenta preencher automaticamente os campos comuns do portal Comgás
       const campoCnpj = page.locator('input[name*="cpf" i], input[name*="cnpj" i], input[placeholder*="CNPJ" i], input[placeholder*="CPF" i]').first();
