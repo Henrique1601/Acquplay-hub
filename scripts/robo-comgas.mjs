@@ -252,13 +252,22 @@ async function baixarFaturaMedidor(context, cnpj, medidor, arquivoSaida, memoria
     await tratarPopupsEModais(page, memoria);
 
     // Baixa PDF da 2ª Via
+    console.log(`   [${medidor.bloco}] Aguardando botão "PDF da 2ª Via"...`);
     const btnPdf = page.locator("button:has-text('PDF da 2ª Via')").first();
     await btnPdf.waitFor({ state: 'visible', timeout: 20000 });
 
-    const downloadPromise = page.waitForEvent('download', { timeout: 30000 });
-    await btnPdf.click();
-    const download = await downloadPromise;
+    console.log(`   [${medidor.bloco}] Clicando em "PDF da 2ª Via"...`);
+    const [download] = await Promise.all([
+      page.waitForEvent('download', { timeout: 25000 }),
+      btnPdf.click()
+    ]);
     await download.saveAs(arquivoSaida);
+    if (!fs.existsSync(arquivoSaida) || fs.statSync(arquivoSaida).size === 0) {
+      throw new Error('Arquivo PDF salvo está vazio.');
+    }
+  } catch (err) {
+    await page.screenshot({ path: path.join(path.dirname(arquivoSaida), `erro_${medidor.codigo}.png`) }).catch(() => {});
+    throw err;
   } finally {
     await page.close();
   }
@@ -307,8 +316,6 @@ async function main() {
     }
   }
 
-  const context = await browser.newContext({ acceptDownloads: true });
-
   try {
     for (const medidor of MEDIDORES_COMGAS) {
       const arquivoSaida = path.join(pastaDestino, `${medidor.codigo}_${medidor.bloco}.pdf`);
@@ -320,12 +327,19 @@ async function main() {
       console.log(`🔎 Baixando ${medidor.bloco} (Código: ${medidor.codigo})...`);
       let baixado = false;
       for (let tentativa = 1; tentativa <= 3 && !baixado; tentativa++) {
+        const context = await browser.newContext({
+          viewport: null,
+          acceptDownloads: true,
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        });
         try {
           await baixarFaturaMedidor(context, cnpj, medidor, arquivoSaida, memoria);
           console.log(`✅ Salvo: ${path.basename(arquivoSaida)}`);
           baixado = true;
         } catch (err) {
           console.log(`⚠️  Tentativa ${tentativa}/3 falhou para ${medidor.codigo}: ${err.message}`);
+        } finally {
+          await context.close();
         }
       }
     }
