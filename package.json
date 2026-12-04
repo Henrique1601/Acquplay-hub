@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "robo:comgas": "node scripts/robo-comgas.mjs"
   },
   "dependencies": {
     "exceljs": "^4.4.0",

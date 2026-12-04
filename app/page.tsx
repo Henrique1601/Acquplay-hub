@@ -7,6 +7,7 @@ import { HeroSection } from '@/components/landing/HeroSection';
 import { CondoMetricsBar } from '@/components/landing/CondoMetricsBar';
 import { SegmentedTabs, TabId } from '@/components/dashboard/SegmentedTabs';
 import { UploadDropzone, UploadStatusState } from '@/components/dashboard/UploadDropzone';
+import { RoboPastaPanel } from '@/components/dashboard/RoboPastaPanel';
 import { ConciliacaoView } from '@/components/dashboard/ConciliacaoView';
 import { ComgasView, ContaComgasItem } from '@/components/dashboard/ComgasView';
 import { AuditoriaView, CasoAuditoriaItem } from '@/components/dashboard/AuditoriaView';
@@ -510,12 +511,24 @@ export default function AcquaPlayHub() {
     }
   };
 
-  // Exportar Excel Multi-Abas Completo
-  const handleExportarExcel = () => {
-    try {
-      const wb = XLSX.utils.book_new();
+  const construirWorkbookFechamento = () => {
+    const wb = XLSX.utils.book_new();
 
-      // Aba 1: Conciliação Consolidada
+    // Aba 0: Metadados do Ciclo (Datas & Tarifa Comgás)
+    const dadosCiclo = [{
+      'Mês de Referência': cicloFechamento.mesReferencia,
+      'Data Leitura Anterior': cicloFechamento.dataLeituraAnterior,
+      'Data Leitura Atual': cicloFechamento.dataLeituraAtual,
+      'Data Próxima Leitura': cicloFechamento.dataProximaLeitura,
+      'Total Comgás Líquido (R$)': dadosGas.totalLiquidoRs,
+      'Manutenção Expurgada (R$)': dadosGas.manutencaoExpurgadaRs,
+      'Volume Total Comgás (m³)': dadosGas.totalM3,
+      'Tarifa Rateio Gás (R$/m³)': dadosGas.tarifaFormatada,
+      'Total Unidades': totalUnidades
+    }];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dadosCiclo), 'Metadados_Ciclo');
+
+    // Aba 1: Conciliação Consolidada
       const dadosExportConciliacao = dadosConciliacao.map(item => ({
         'Unidade': item.unidade,
         'Torre': item.torre || extrairTorre(item.unidade),
@@ -612,14 +625,22 @@ export default function AcquaPlayHub() {
       XLSX.utils.book_append_sheet(wb, wsAuditoria, 'Vistorias_Auditoria_3x1');
 
       const dataAtual = new Date().toISOString().split('T')[0];
-      XLSX.writeFile(wb, `AcquaPlay_Fechamento_${cicloFechamento.mesReferencia.replace('/', '_')}_${dataAtual}.xlsx`);
+      const nomeArquivo = `AcquaPlay_Fechamento_${cicloFechamento.mesReferencia.replace('/', '_')}_${dataAtual}.xlsx`;
+      return { wb, nomeArquivo };
+  };
+
+  // Exportar Excel Multi-Abas Completo (Download no Navegador)
+  const handleExportarExcel = () => {
+    try {
+      const { wb, nomeArquivo } = construirWorkbookFechamento();
+      XLSX.writeFile(wb, nomeArquivo);
     } catch {
       alert('Falha ao exportar planilha Excel.');
     }
   };
 
-  const handleCopiarRelatorioSergio = () => {
-    const relatorio = gerarRelatorioSergio(
+  const gerarTextoRelatorioSergio = () =>
+    gerarRelatorioSergio(
       cicloFechamento,
       dadosConciliacao,
       {
@@ -629,6 +650,104 @@ export default function AcquaPlayHub() {
         totalM3: dadosGas.totalM3
       }
     );
+
+  const lerArquivoDaPasta = async (basePath: string, caminhoRelativo: string): Promise<File> => {
+    const res = await fetch('/api/robo-pasta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'ler', basePath, caminhoRelativo })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Falha ao ler ${caminhoRelativo}`);
+    }
+    const bytes = Uint8Array.from(atob(data.base64), c => c.charCodeAt(0));
+    return new File([bytes], data.nome, { type: data.mimeType });
+  };
+
+  const handleImportarDaPasta = async (basePath: string, ano: string, mes: string) => {
+    setIsUploading(true);
+    setUploadError(null);
+    setUploadSuccessMessage(null);
+    try {
+      const res = await fetch('/api/robo-pasta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'escanear', basePath, ano, mes })
+      });
+      const scan = await res.json();
+      if (!res.ok || !scan.success) {
+        throw new Error(scan.error || 'Falha ao escanear pasta Acquaplay.');
+      }
+
+      const { comgasPdfs, agua, gasIndividual, sergioAgua, sergioGas } = scan.arquivos as {
+        comgasPdfs: Array<{ nome: string; caminhoRelativo: string }>;
+        agua: Array<{ nome: string; caminhoRelativo: string }>;
+        gasIndividual: Array<{ nome: string; caminhoRelativo: string }>;
+        sergioAgua: Array<{ nome: string; caminhoRelativo: string }>;
+        sergioGas: Array<{ nome: string; caminhoRelativo: string }>;
+      };
+
+      const totalEncontrados =
+        comgasPdfs.length + agua.length + gasIndividual.length + sergioAgua.length + sergioGas.length;
+      if (totalEncontrados === 0) {
+        throw new Error(`Nenhum PDF ou planilha encontrado para ${mes}/${ano} em "${basePath}".`);
+      }
+
+      if (comgasPdfs.length > 0) {
+        const filesComgas = await Promise.all(
+          comgasPdfs.map(f => lerArquivoDaPasta(basePath, f.caminhoRelativo))
+        );
+        await handleUploadComgas(filesComgas);
+      }
+      if (agua.length > 0) {
+        await handleUploadAgua(await lerArquivoDaPasta(basePath, agua[0].caminhoRelativo));
+      }
+      if (gasIndividual.length > 0) {
+        await handleUploadGasIndividual(await lerArquivoDaPasta(basePath, gasIndividual[0].caminhoRelativo));
+      }
+      if (sergioAgua.length > 0) {
+        await handleUploadSergioAgua(await lerArquivoDaPasta(basePath, sergioAgua[0].caminhoRelativo));
+      }
+      if (sergioGas.length > 0) {
+        await handleUploadSergioGas(await lerArquivoDaPasta(basePath, sergioGas[0].caminhoRelativo));
+      }
+
+      setUploadSuccessMessage(
+        `Robô de Pasta concluiu ${mes}/${ano}: ${comgasPdfs.length} PDF(s) Comgás, ${agua.length} Água, ${gasIndividual.length} Gás, ${sergioAgua.length + sergioGas.length} Conta Justa.`
+      );
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleSalvarNaPasta = async (basePath: string, ano: string, mes: string) => {
+    const { wb, nomeArquivo } = construirWorkbookFechamento();
+    const excelBase64 = XLSX.write(wb, { type: 'base64', bookType: 'xlsx' }) as string;
+    const relatorioSergioTexto = gerarTextoRelatorioSergio();
+
+    const res = await fetch('/api/robo-pasta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'salvar',
+        basePath,
+        ano,
+        mes,
+        nomeArquivoExcel: nomeArquivo,
+        excelBase64,
+        relatorioSergioTexto
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Falha ao salvar arquivos na pasta.');
+    }
+    setUploadSuccessMessage(`Arquivos salvos em: ${data.pastaSaida}`);
+  };
+
+  const handleCopiarRelatorioSergio = () => {
+    const relatorio = gerarTextoRelatorioSergio();
     navigator.clipboard.writeText(relatorio);
     setUploadSuccessMessage('Relatório oficial copiado! Pronto para colar no WhatsApp ou Word para o Sérgio.');
   };
@@ -704,17 +823,25 @@ export default function AcquaPlayHub() {
           {/* Paineis das Abas */}
           <div className="transition-opacity duration-150">
             {tabAtiva === 'upload' && (
-              <UploadDropzone
-                isUploading={isUploading}
-                uploadStatus={uploadStatus}
-                onUploadAgua={handleUploadAgua}
-                onUploadGasIndividual={handleUploadGasIndividual}
-                onUploadComgas={handleUploadComgas}
-                onUploadSergioAgua={handleUploadSergioAgua}
-                onUploadSergioGas={handleUploadSergioGas}
-                onIrParaConciliacao={() => setTabAtiva('conciliacao')}
-                onIrParaComgas={() => setTabAtiva('gas')}
-              />
+              <>
+                <RoboPastaPanel
+                  mesReferencia={cicloFechamento.mesReferencia}
+                  isBusy={isUploading}
+                  onImportarDaPasta={handleImportarDaPasta}
+                  onSalvarNaPasta={handleSalvarNaPasta}
+                />
+                <UploadDropzone
+                  isUploading={isUploading}
+                  uploadStatus={uploadStatus}
+                  onUploadAgua={handleUploadAgua}
+                  onUploadGasIndividual={handleUploadGasIndividual}
+                  onUploadComgas={handleUploadComgas}
+                  onUploadSergioAgua={handleUploadSergioAgua}
+                  onUploadSergioGas={handleUploadSergioGas}
+                  onIrParaConciliacao={() => setTabAtiva('conciliacao')}
+                  onIrParaComgas={() => setTabAtiva('gas')}
+                />
+              </>
             )}
 
             {tabAtiva === 'conciliacao' && (
