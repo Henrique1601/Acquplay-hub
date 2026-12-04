@@ -84,7 +84,17 @@ async function main() {
   fs.mkdirSync(pastaDestino, { recursive: true });
   console.log(`📁 Pasta de destino: ${pastaDestino}`);
 
-  const browser = await chromium.launch({ headless: false });
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: false });
+  } catch {
+    // Fallback para Chrome ou Edge já instalados no Windows caso o Chromium do Playwright não esteja baixado
+    try {
+      browser = await chromium.launch({ headless: false, channel: 'chrome' });
+    } catch {
+      browser = await chromium.launch({ headless: false, channel: 'msedge' });
+    }
+  }
   const context = await browser.newContext({ acceptDownloads: true });
   const page = await context.newPage();
 
