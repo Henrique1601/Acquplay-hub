@@ -107,30 +107,76 @@ async function main() {
       }
 
       console.log(`\n🔎 Acessando Comgás para ${medidor.bloco} (Código: ${medidor.codigo})...`);
-      await page.goto('https://virtual.comgas.com.br/?login-documento-e-codigo-usuario=', { waitUntil: 'domcontentloaded' });
+      await page.goto('https://virtual.comgas.com.br/?login-documento-e-codigo-usuario=', {
+        waitUntil: 'networkidle',
+        timeout: 30000
+      }).catch(() => {});
 
-      // Tenta preencher automaticamente os campos comuns do portal Comgás
-      const campoCnpj = page.locator('input[name*="cpf" i], input[name*="cnpj" i], input[placeholder*="CNPJ" i], input[placeholder*="CPF" i]').first();
-      const campoCodigo = page.locator('input[name*="codigo" i], input[name*="usuario" i], input[placeholder*="Código" i]').first();
+      // Aguarda a SPA renderizar os campos de input na tela
+      await page.waitForSelector('input:not([type="hidden"])', { timeout: 15000 }).catch(() => {});
 
-      if (await campoCnpj.count()) await campoCnpj.fill(cnpj);
-      if (await campoCodigo.count()) await campoCodigo.fill(medidor.codigo);
+      // Tenta localizar por atributos comuns; se não achar, usa os 2 primeiros inputs visíveis
+      let campoCnpj = page.locator('input[name*="cpf" i], input[name*="cnpj" i], input[name*="doc" i], input[placeholder*="CNPJ" i], input[placeholder*="CPF" i], input[formcontrolname*="doc" i]').first();
+      let campoCodigo = page.locator('input[name*="codigo" i], input[name*="usuario" i], input[placeholder*="Código" i], input[formcontrolname*="codigo" i]').first();
 
-      console.log('⏸️  Se houver CAPTCHA ou validação na tela, resolva no navegador e pressione ENTER aqui após abrir a fatura (ou aguarde o download)...');
-      await perguntarEnter('   Pressione ENTER quando o download da fatura estiver pronto/iniciado (ou Ctrl+C para sair)... ');
+      if (!(await campoCnpj.count())) {
+        campoCnpj = page.locator('input:not([type="hidden"]):visible').nth(0);
+      }
+      if (!(await campoCodigo.count())) {
+        campoCodigo = page.locator('input:not([type="hidden"]):visible').nth(1);
+      }
 
-      // Se o portal disparar download ao clicar em "2ª via" / "PDF", aguarda ou captura o próximo download
-      try {
-        const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
+      let preenchido = false;
+      if (await campoCnpj.count()) {
+        await campoCnpj.click().catch(() => {});
+        await campoCnpj.fill(cnpj).catch(() => {});
+        preenchido = true;
+      }
+      if (await campoCodigo.count()) {
+        await campoCodigo.click().catch(() => {});
+        await campoCodigo.fill(medidor.codigo).catch(() => {});
+        preenchido = true;
+      }
+
+      if (preenchido) {
+        console.log(`✅ CNPJ e código ${medidor.codigo} preenchidos na tela.`);
+      } else {
+        console.log(`⚠️  Não encontrei os campos automaticamente. Preencha na janela do navegador: CNPJ ${cnpj} | Código ${medidor.codigo}`);
+      }
+
+      // Captura qualquer download que você disparar no navegador durante esta etapa
+      let baixadoNestaEtapa = false;
+      const onDownload = async download => {
+        try {
+          await download.saveAs(arquivoSaida);
+          baixadoNestaEtapa = true;
+          console.log(`✅ PDF salvo automaticamente: ${path.basename(arquivoSaida)}`);
+        } catch (err) {
+          console.log(`⚠️  Erro ao salvar download: ${err.message}`);
+        }
+      };
+      page.on('download', onDownload);
+
+      console.log('👉 No navegador: resolva o CAPTCHA (se aparecer), clique em Entrar e baixe a fatura PDF.');
+      await perguntarEnter('   Quando o PDF terminar de baixar (ou para pular), pressione ENTER aqui... ');
+
+      if (!baixadoNestaEtapa) {
         const btnPdf = page.locator('a:has-text("PDF"), button:has-text("PDF"), a:has-text("2ª via"), button:has-text("Baixar")').first();
         if (await btnPdf.count()) {
-          await btnPdf.click();
+          const downloadPromise = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
+          await btnPdf.click().catch(() => {});
+          const dl = await downloadPromise;
+          if (dl) {
+            await dl.saveAs(arquivoSaida).catch(() => {});
+            baixadoNestaEtapa = true;
+            console.log(`✅ PDF salvo: ${path.basename(arquivoSaida)}`);
+          }
         }
-        const download = await downloadPromise;
-        await download.saveAs(arquivoSaida);
-        console.log(`✅ Salvo: ${path.basename(arquivoSaida)}`);
-      } catch {
-        console.log(`⚠️  Download automático não detectado para ${medidor.codigo}. Se você baixou manualmente para a pasta, siga para o próximo.`);
+      }
+
+      page.off('download', onDownload);
+      if (!baixadoNestaEtapa) {
+        console.log(`⚠️  Nenhum download capturado para ${medidor.codigo}. Seguindo para o próximo.`);
       }
     }
   } finally {
